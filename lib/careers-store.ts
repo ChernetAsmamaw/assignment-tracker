@@ -36,7 +36,7 @@ export async function addSeedRoles(): Promise<void> {
   for (const r of todo) {
     if (existing.some((o) => o.id === r.id) || dedupeKey(r).some((k) => taken.has(k))) continue;
     const now = new Date().toISOString();
-    const base = { ...emptyOpportunity(), ...r, whyRelevant: "", createdAt: now, updatedAt: now };
+    const base = { ...emptyOpportunity(), whyRelevant: "", ...r, createdAt: now, updatedAt: now };
     await saveOpportunity({ ...base, relevance: heuristicRelevance(base, profile) });
   }
   await putOne("career", "seeded", [...done, ...todo.map((r) => r.id)]);

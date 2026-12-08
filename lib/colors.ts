@@ -1,5 +1,5 @@
-// Each course is a "space" with its own colour, like Arc's spaces.
-const PALETTE = ["#5b4cf5", "#e85dc0", "#ff8a3d", "#1f9d8a", "#3b82f6", "#d946ef", "#eab308", "#ef4444"];
+// Each course gets its own colour, drawn from woods and stains so it sits with the black and white theme.
+const PALETTE = ["#7a4f2c", "#b07a45", "#8e3b2e", "#6f7044", "#a8683a", "#857c70", "#5a4636", "#b5654a"];
 
 export function courseColor(code: string): string {
   let h = 0;

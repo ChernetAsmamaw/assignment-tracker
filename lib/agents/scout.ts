@@ -25,12 +25,21 @@ interface Found {
   requirements: string[];
   whyRelevant: string;
   relevance: number;
+  visaSponsorship?: boolean | null;
 }
+
+// Where you'll work: Canada, unless a role abroad says it sponsors a visa or work permit.
+const PROVINCE = /,\s*(ON|QC|BC|AB|MB|SK|NS|NB|NL|PE|YT|NT|NU)\b/; // case-sensitive, so "On-site" doesn't count
+const CANADA = /\bcanada\b|canadian|ontario|quebec|qu[ée]bec|british columbia|alberta|manitoba|saskatchewan|nova scotia|new brunswick|newfoundland|prince edward|toronto|ottawa|montr[ée]al|vancouver|calgary|edmonton|waterloo|kitchener|markham|mississauga|hamilton|halifax|winnipeg|burnaby|richmond hill|oakville|guelph|saskatoon|regina/i;
+export const inCanada = (location: string) => CANADA.test(location) || PROVINCE.test(location);
+const MAX_ABROAD_SHARE = 1 / 3;
 
 const FORMAT =
   'Reply with JSON only: {"items":[{"title":"","organization":"","kind":"internship|practicum|co-op|new-grad|conference|fellowship|event",' +
   '"location":"","url":"","deadline":"YYYY-MM-DD or null","startDate":"","summary":"2 sentences","requirements":["up to 5 short items"],' +
-  '"whyRelevant":"one sentence naming the specific skill, goal or location it matches","relevance":0}]}. ' +
+  '"whyRelevant":"one sentence naming the specific skill, goal or location it matches","relevance":0,"visaSponsorship":true|false|null}]}. ' +
+  "location must name the city and country. visaSponsorship is true only if the posting itself says it sponsors a visa or work permit, or hires international students who don't already have the right to work there. " +
+  "Roles outside Canada without visaSponsorship true are useless to this student: leave them out. " +
   "url must be the actual posting or official page you found in search results, never a guess. relevance is 0 to 100 fit with this student. " +
   "Only include opportunities that are open now or open soon; skip anything whose deadline has passed. If you find nothing good, return an empty list.";
 
@@ -50,7 +59,7 @@ export function searchTasks(p: CareerProfile, exclude: string[], today = toronto
       prompt:
         who +
         `Search the web for the most relevant open internships, summer student roles, co-ops or practicum placements for this student. ` +
-        `Start with ${p.location || "Canada"} and the rest of Canada, then ${p.regions || "remote roles"}. ` +
+        `Search Canada only: start with ${p.location || "Toronto"}, then the rest of Canada, including remote roles open to people in Canada. ` +
         `Prefer postings on company career sites and university or government job boards. Up to 5 items, best fit first.` +
         skip + "\n\n" + FORMAT,
     },
@@ -63,8 +72,9 @@ export function searchTasks(p: CareerProfile, exclude: string[], today = toronto
         "The student has chosen to apply to these roles:\n" +
         examples.slice(0, 12).map((e) => `- ${e}`).join("\n") +
         "\n\nFind other open roles of the same kind (same field, same level, same season) at other employers: companies, hospitals, research institutes, " +
-        "universities and government agencies, in the same countries as the examples. Also check roundups of internship programs for this field, " +
-        "such as professional association or university department lists. Up to 6 items, soonest deadline first." +
+        "universities and government agencies in Canada. Include a role outside Canada only if the posting says it sponsors a visa or work permit. " +
+        "Also check roundups of internship programs for this field, such as Canadian internship lists, " +
+        "professional associations and university departments. Up to 6 items, soonest deadline first." +
         skip + "\n\n" + FORMAT,
     });
   }
@@ -74,7 +84,7 @@ export function searchTasks(p: CareerProfile, exclude: string[], today = toronto
       prompt:
         who +
         "Check these companies' career sites for open internship, working student, co-op, practicum or graduate roles that fit this student, " +
-        "in Canada first and abroad if the student is open to it:\n" +
+        "in Canada, or abroad only where the posting sponsors a visa or work permit:\n" +
         p.companies.map((c) => `- ${c.name}${c.url ? ` (${c.url})` : ""}`).join("\n") +
         `\nUp to 2 items per company.` + skip + "\n\n" + FORMAT,
     });
@@ -85,7 +95,7 @@ export function searchTasks(p: CareerProfile, exclude: string[], today = toronto
       prompt:
         who +
         `Search for upcoming conferences, hackathons, student programs, scholarships with applications, and career fairs that would help this student's goals, ` +
-        `in or near ${p.location || "Canada"} or online, with student pricing, travel grants or calls for applications. Up to 4 items.` +
+        `in Canada or online, with student pricing, travel grants or calls for applications. Up to 4 items.` +
         skip + "\n\n" + FORMAT,
     });
   }
@@ -114,6 +124,9 @@ export function normalize(f: Partial<Found>, p: CareerProfile, today = torontoTo
   const title = String(f.title ?? "").trim().slice(0, 160);
   const organization = String(f.organization ?? "").trim().slice(0, 120);
   if (!title || !organization) return null;
+  const location = String(f.location ?? "").slice(0, 120);
+  const abroad = !inCanada(location) && !/\b(online|virtual)\b/i.test(location);
+  if (abroad && f.visaSponsorship !== true) return null;
   const deadline = isDay(f.deadline) ? f.deadline : null;
   if (deadline && daysBetween(today, deadline) < 0) return null;
   const base = {
@@ -121,7 +134,7 @@ export function normalize(f: Partial<Found>, p: CareerProfile, today = torontoTo
     title,
     organization,
     kind: (OPP_KINDS.includes(f.kind as OppKind) ? f.kind : "internship") as OppKind,
-    location: String(f.location ?? "").slice(0, 120),
+    location: abroad ? `${location} (visa sponsored)` : location,
     url: String(f.url ?? "").trim(),
     deadline,
     startDate: String(f.startDate ?? "").slice(0, 80),
@@ -195,7 +208,16 @@ export async function runScout(): Promise<ScoutResult> {
   fresh.sort((a, b) => b.item.relevance - a.item.relevance);
 
   const now = new Date().toISOString();
-  const picked = fresh.slice(0, MAX_NEW_PER_RUN);
+  // Mostly Canada: sponsored roles abroad fill at most a third of the day's finds.
+  const picked: typeof fresh = [];
+  let abroad = 0;
+  for (const f of fresh) {
+    if (picked.length >= MAX_NEW_PER_RUN) break;
+    const away = f.item.location.endsWith("(visa sponsored)");
+    if (away && abroad >= Math.floor(MAX_NEW_PER_RUN * MAX_ABROAD_SHARE)) continue;
+    if (away) abroad++;
+    picked.push(f);
+  }
   const urls = await Promise.all(picked.map(({ item, sources }) => checkUrl(item.url, item.organization, item.title, sources)));
   // Saved one at a time: the local JSON fallback store can't take concurrent writes.
   const added: Opportunity[] = [];

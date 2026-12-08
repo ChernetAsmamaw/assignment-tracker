@@ -85,7 +85,7 @@ export const DEFAULT_PROFILE: CareerProfile = {
   program: "",
   year: "",
   location: "Toronto, ON",
-  regions: "Canada first, remote, and abroad for the right role",
+  regions: "Canada; roles abroad only if they sponsor a visa or work permit",
   roles: "Summer internship or practicum",
   skills: "",
   interests: "",

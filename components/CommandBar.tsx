@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import Icon from "./Icon";
 
 const EXAMPLES = [
   "I work Tuesday 5 to 10pm and have nothing planned Sunday",
@@ -37,7 +38,7 @@ export default function CommandBar({ initial, onClose }: { initial: string; onCl
     <div className="cmd-backdrop" onClick={onClose}>
       <div className="cmd" role="dialog" aria-label="Ask Pace" onClick={(e) => e.stopPropagation()}>
         <form onSubmit={(e) => { e.preventDefault(); run(text); }}>
-          <span className="spark" style={{ fontSize: 20 }}>✦</span>
+          <span className="spark"><Icon name="spark" size={20} /></span>
           <input ref={input} value={text} onChange={(e) => setText(e.target.value)} placeholder="Tell Pace what's going on…" />
           <button className="primary" disabled={busy}>{busy ? "…" : "Go"}</button>
         </form>

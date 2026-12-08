@@ -1,5 +1,6 @@
 import Link from "next/link";
 import AskHero from "@/components/AskHero";
+import Icon from "@/components/Icon";
 import { isDemo } from "@/lib/canvas";
 import { courseStats } from "@/lib/agents/performance";
 import { loadAll } from "@/lib/data";
@@ -57,19 +58,19 @@ export default async function Today() {
 
       <section className="agents">
         <Link href="/plan" className="agent g-plan">
-          <span className="ico">◷</span>
+          <span className="ico"><Icon name="plan" size={18} /></span>
           <span className="muted small">Planner agent</span>
           <span className="big">{PRESSURE_LABEL[plan.pressure]}</span>
           <span className="small">{fmtHours(plan.next7Hours)} of {fmtHours(plan.next7Capacity)} this week{plan.risks.length ? ` · ${plan.risks.length} at risk` : ""}</span>
         </Link>
         <Link href={lastNote ? studyHref(lastNote.courseCode, lastNote.id) : "/study"} className="agent g-study">
-          <span className="ico">✎</span>
+          <span className="ico"><Icon name="study" size={18} /></span>
           <span className="muted small">Study</span>
           <span className="big">{notes.length ? `${notes.length} note${notes.length === 1 ? "" : "s"}` : "Your notes"}</span>
           <span className="small">{lastNote ? `Latest: ${noteTitle(lastNote)}, ${lastNote.courseCode}` : "Take notes for each course"}</span>
         </Link>
         <Link href="/performance" className="agent g-perf">
-          <span className="ico">↗</span>
+          <span className="ico"><Icon name="perf" size={18} /></span>
           <span className="muted small">Performance agent</span>
           <span className="big">{overall != null ? `${overall}% avg` : "No grades yet"}</span>
           <span className="small">
@@ -77,13 +78,13 @@ export default async function Today() {
           </span>
         </Link>
         <Link href="/careers" className="agent g-career">
-          <span className="ico">◆</span>
+          <span className="ico"><Icon name="career" size={18} /></span>
           <span className="muted small">Career agent</span>
           <span className="big">{newFinds ? `${newFinds} new to review` : nextApp ? deadlineInfo(nextApp.deadline).label : "Internships"}</span>
           <span className="small">{nextApp ? `Next application: ${nextApp.organization}, ${nextApp.title}` : newFinds ? "The Scout found openings that fit you" : "Track applications and let the Scout search daily"}</span>
         </Link>
         <Link href={next ? `/a/${next.id}` : "/assignments"} className="agent g-due">
-          <span className="ico">⏱</span>
+          <span className="ico"><Icon name="clock" size={18} /></span>
           <span className="muted small">Next deadline</span>
           <span className="big">{next ? `${countdown(next.dueAt).value} ${countdown(next.dueAt).label}` : "All clear"}</span>
           <span className="small">{next ? `${next.courseCode} ${next.name}` : "Nothing due soon"}</span>

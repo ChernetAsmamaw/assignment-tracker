@@ -25,6 +25,7 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  // The cron route checks CRON_SECRET itself.
-  matcher: ["/((?!login|api/login|api/cron|_next|favicon.ico).*)"],
+  // The cron route checks CRON_SECRET itself. The app manifest, icons, service worker and offline
+  // page stay public so phones can install Pace before signing in.
+  matcher: ["/((?!login|api/login|api/cron|_next|favicon.ico|icon.svg|apple-icon.png|manifest.webmanifest|sw.js|offline.html|icons/).*)"],
 };

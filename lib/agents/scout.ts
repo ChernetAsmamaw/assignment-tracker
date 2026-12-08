@@ -10,7 +10,7 @@ import { clamp, heuristicRelevance } from "./apply";
 // free tier) for internships, practicums and conferences that fit your profile, checks the
 // career sites you follow, and drops what it finds into an inbox for you to review.
 
-const MAX_NEW_PER_RUN = 8;
+const MAX_NEW_PER_RUN = 12;
 const STALE_SUGGESTION_DAYS = 21;
 
 interface Found {
@@ -39,7 +39,9 @@ export interface SearchTask {
   prompt: string;
 }
 
-export function searchTasks(p: CareerProfile, exclude: string[], today = torontoToday()): SearchTask[] {
+// examples: roles you added yourself, accepted or starred. They tell the Scout what "a good fit" looks like
+// better than the profile alone, so one search a day looks for more roles like them.
+export function searchTasks(p: CareerProfile, exclude: string[], today = torontoToday(), examples: string[] = []): SearchTask[] {
   const who = `Today is ${today}.\n\nStudent profile:\n${profileSummary(p)}\n\n`;
   const skip = exclude.length ? `\n\nAlready known, don't repeat: ${exclude.slice(0, 40).join("; ")}.` : "";
   const tasks: SearchTask[] = [
@@ -53,6 +55,19 @@ export function searchTasks(p: CareerProfile, exclude: string[], today = toronto
         skip + "\n\n" + FORMAT,
     },
   ];
+  if (examples.length) {
+    tasks.push({
+      label: "similar roles",
+      prompt:
+        who +
+        "The student has chosen to apply to these roles:\n" +
+        examples.slice(0, 12).map((e) => `- ${e}`).join("\n") +
+        "\n\nFind other open roles of the same kind (same field, same level, same season) at other employers: companies, hospitals, research institutes, " +
+        "universities and government agencies, in the same countries as the examples. Also check roundups of internship programs for this field, " +
+        "such as professional association or university department lists. Up to 6 items, soonest deadline first." +
+        skip + "\n\n" + FORMAT,
+    });
+  }
   if (p.companies.length) {
     tasks.push({
       label: "companies",
@@ -150,7 +165,9 @@ export async function runScout(): Promise<ScoutResult> {
 
   const seen = new Set(existing.flatMap(dedupeKey));
   const exclude = existing.map((o) => `${o.title} at ${o.organization}`);
-  const tasks = searchTasks(profile, exclude, today);
+  const chosen = existing.filter((o) => o.priority || (o.status !== "suggested" && o.status !== "dismissed" && o.status !== "closed"));
+  const examples = chosen.map((o) => `${o.title} at ${o.organization}${o.location ? ` (${o.location})` : ""}`);
+  const tasks = searchTasks(profile, exclude, today, examples);
 
   const results = await Promise.allSettled(
     tasks.map((t) => gemini<{ items: Found[] }>({ system: "You are a careful job and opportunity researcher. You only report real postings you found with search.", prompt: t.prompt, search: true, schema: {}, temperature: 0.2 })),

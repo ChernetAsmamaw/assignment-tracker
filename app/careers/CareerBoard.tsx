@@ -4,14 +4,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import {
-  deadlineInfo, formatDay, isInFlight, isToApply, KIND_LABEL, nextStep, OPP_KINDS, PIPELINE, planProgress, sortRelevance, STATUS_LABEL,
+  deadlineInfo, formatDay, isInFlight, isToApply, isWatched, KIND_LABEL, nextStep, OPP_KINDS, PIPELINE, planProgress, sortRelevance, STATUS_LABEL,
   type Opportunity, type OppStatus,
 } from "@/lib/careers";
 
 const put = (id: string, body: Partial<Opportunity>) =>
   fetch(`/api/careers/${id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
-export default function CareerBoard({ items: initial, today, gemini }: { items: Opportunity[]; today: string; gemini: boolean }) {
+export default function CareerBoard({ items: initial, today, gemini, watching }: { items: Opportunity[]; today: string; gemini: boolean; watching: string[] }) {
   const [items, setItems] = useState(initial);
   const router = useRouter();
   useEffect(() => setItems(initial), [initial]);
@@ -31,12 +31,12 @@ export default function CareerBoard({ items: initial, today, gemini }: { items: 
 
       <AddOpportunity gemini={gemini} />
 
-      <RolesTable items={items} today={today} patch={patch} />
+      <RolesTable items={items} today={today} patch={patch} watching={watching} />
     </>
   );
 }
 
-type Filter = "all" | "new" | "open" | "applied" | "closed";
+type Filter = "all" | "new" | "watched" | "open" | "applied" | "closed";
 type SortKey = "deadline" | "fit" | "role";
 
 const FILTERS: { key: Filter; label: string; test: (o: Opportunity) => boolean }[] = [
@@ -54,7 +54,9 @@ const SORTS: Record<SortKey, (a: Opportunity, b: Opportunity) => number> = {
   role: (a, b) => a.title.localeCompare(b.title) || a.organization.localeCompare(b.organization),
 };
 
-function RolesTable({ items, today, patch }: { items: Opportunity[]; today: string; patch: (id: string, b: Partial<Opportunity>) => void }) {
+function RolesTable({ items, today, patch, watching }: { items: Opportunity[]; today: string; patch: (id: string, b: Partial<Opportunity>) => void; watching: string[] }) {
+  const watched = (o: Opportunity) => isWatched(o, watching);
+  const filters = [...FILTERS.slice(0, 2), { key: "watched" as Filter, label: "Watched companies", test: (o: Opportunity) => o.status !== "closed" && watched(o) }, ...FILTERS.slice(2)];
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<SortKey>("deadline");
   const [starredFirst, setStarredFirst] = useState(true);
@@ -65,7 +67,7 @@ function RolesTable({ items, today, patch }: { items: Opportunity[]; today: stri
     const hay = `${o.title} ${o.organization} ${o.location} ${KIND_LABEL[o.kind]}`.toLowerCase();
     return words.every((w) => hay.includes(w));
   };
-  const test = FILTERS.find((f) => f.key === filter)!.test;
+  const test = filters.find((f) => f.key === filter)!.test;
   const rows = items
     .filter((o) => test(o) && matches(o))
     .sort((a, b) => Number(b.status === "suggested") - Number(a.status === "suggested") || (starredFirst ? Number(b.priority) - Number(a.priority) : 0) || SORTS[sort](a, b));
@@ -88,7 +90,7 @@ function RolesTable({ items, today, patch }: { items: Opportunity[]; today: stri
       <div className="roles-bar">
         <input type="search" className="roles-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by role, company or city" aria-label="Search roles" />
         <div className="seg" role="tablist" aria-label="Filter roles">
-          {FILTERS.filter((f) => f.key !== "new" || items.some(f.test)).map((f) => (
+          {filters.filter((f) => (f.key !== "new" && f.key !== "watched") || items.some(f.test)).map((f) => (
             <button key={f.key} type="button" role="tab" aria-selected={filter === f.key} className={filter === f.key ? "on" : ""} onClick={() => setFilter(f.key)}>
               {f.label} <span className="seg-n">{items.filter(f.test).length}</span>
             </button>
@@ -115,7 +117,7 @@ function RolesTable({ items, today, patch }: { items: Opportunity[]; today: stri
               </tr>
             </thead>
             <tbody>
-              {rows.map((o) => <RoleRow key={o.id} o={o} today={today} patch={patch} toggleApplied={toggleApplied} />)}
+              {rows.map((o) => <RoleRow key={o.id} o={o} today={today} patch={patch} toggleApplied={toggleApplied} watched={watched(o)} />)}
             </tbody>
           </table>
         </div>
@@ -124,7 +126,7 @@ function RolesTable({ items, today, patch }: { items: Opportunity[]; today: stri
   );
 }
 
-function RoleRow({ o, today, patch, toggleApplied }: { o: Opportunity; today: string; patch: (id: string, b: Partial<Opportunity>) => void; toggleApplied: (o: Opportunity) => void }) {
+function RoleRow({ o, today, patch, toggleApplied, watched }: { o: Opportunity; today: string; patch: (id: string, b: Partial<Opportunity>) => void; toggleApplied: (o: Opportunity) => void; watched: boolean }) {
   const d = deadlineInfo(o.deadline, today);
   const applied = isInFlight(o);
   const isNew = o.status === "suggested";
@@ -142,6 +144,7 @@ function RoleRow({ o, today, patch, toggleApplied }: { o: Opportunity; today: st
         <div className="muted small">{[o.organization, o.location].filter(Boolean).join(" · ")}</div>
         <div className="role-meta small">
           {isNew && <span className="new-badge">New · found {formatDay(o.createdAt.slice(0, 10))}</span>}
+          {watched && <span className="watch-badge" title="A company you watch">◉ Watching</span>}
           <span className="chip">{KIND_LABEL[o.kind]}</span>
           {o.url && <a href={o.url} target="_blank" rel="noreferrer">Posting ↗</a>}
           {isNew ? null : o.plan ? (

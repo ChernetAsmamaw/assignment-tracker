@@ -1,143 +1,240 @@
 import { Resend } from "resend";
 import { loadAll } from "./data";
-import { formatDue, relativeDue } from "./format";
+import { formatDue } from "./format";
 import { fmtHours, PRESSURE_LABEL, type Plan } from "./planner";
 import { STATUS_LABEL, type Assignment, type Progress } from "./types";
-import { listOpportunities } from "./careers-store";
-import { deadlineInfo, formatDay, isToApply, nextStep, sortPriority, sortRelevance, torontoToday, type Opportunity } from "./careers";
+import { addSeedRoles, getProfile, listOpportunities } from "./careers-store";
+import { daysBetween, formatDay, isToApply, isWatched, sortRelevance, torontoToday, type Opportunity } from "./careers";
 
-const DAY = 24 * 60 * 60 * 1000;
+// The morning brief only goes out when something needs you:
+// - an assignment you haven't submitted is due in exactly 7 days, exactly 3 days, or 2 days or less, or
+// - an application you're tracking (or a new find) closes on that same 7 / 3 / 2-or-less schedule.
+// When it does go out, it lists everything due in the next 7 days, so nothing is missing.
+export const WINDOW_DAYS = 7;
+export const isNudgeDay = (d: number) => d === 7 || d === 3 || (d >= 0 && d <= 2);
 
-export async function buildReminder() {
-  const days = Number(process.env.REMIND_DAYS || 3);
-  const [{ assignments, progress, plan }, opps] = await Promise.all([loadAll(), listOpportunities()]);
-  const now = Date.now();
-
-  const pending = assignments.filter((a) => {
-    if (!a.dueAt || a.submitted || progress[a.id]?.status === "done") return false;
-    const t = new Date(a.dueAt).getTime();
-    return t > now - DAY && t < now + (days + 0.5) * DAY;
-  });
-
-  return { pending, progress, days, plan, careers: careerDigest(opps) };
+export interface DueItem {
+  a: Assignment;
+  days: number; // calendar days until due, in Toronto
 }
 
 export interface CareerDigest {
   finds: Opportunity[]; // the Scout's suggestions waiting for review
-  deadlines: Opportunity[]; // applications due in the next 10 days
-  steps: { o: Opportunity; title: string; due: string }[]; // plan steps due today or overdue
+  deadlines: { o: Opportunity; days: number }[]; // applications closing in the next 7 days
+  watching: string[]; // company names you watch
 }
 
-export function careerDigest(opps: Opportunity[], today = torontoToday()): CareerDigest {
-  const toApply = opps.filter(isToApply);
+const dayOf = (iso: string) => torontoToday(new Date(iso));
+
+export async function buildReminder() {
+  await addSeedRoles().catch((e) => console.error("seed roles", e));
+  const [{ assignments, progress, plan }, opps, profile] = await Promise.all([loadAll(), listOpportunities(), getProfile()]);
+  const today = torontoToday();
+
+  const due: DueItem[] = assignments
+    .filter((a) => a.dueAt && !a.submitted && progress[a.id]?.status !== "done")
+    .map((a) => ({ a, days: daysBetween(today, dayOf(a.dueAt!)) }))
+    .filter((x) => x.days >= 0 && x.days <= WINDOW_DAYS)
+    .sort((x, y) => x.a.dueAt!.localeCompare(y.a.dueAt!));
+
+  const careers = careerDigest(opps, profile.companies.map((c) => c.name), today);
+  const send = due.some((x) => isNudgeDay(x.days)) || careers.deadlines.some((x) => isNudgeDay(x.days));
+  return { due, progress, plan, careers, send, today };
+}
+
+export function careerDigest(opps: Opportunity[], watching: string[] = [], today = torontoToday()): CareerDigest {
+  const open = opps.filter((o) => isToApply(o) || o.status === "suggested");
   return {
     finds: sortRelevance(opps.filter((o) => o.status === "suggested")),
-    deadlines: sortPriority(toApply.filter((o) => {
-      const d = deadlineInfo(o.deadline, today).days;
-      return d != null && d >= 0 && d <= 10;
-    })),
-    steps: toApply.flatMap((o) => {
-      const s = nextStep(o);
-      return s && s.due <= today ? [{ o, title: s.title, due: s.due }] : [];
-    }),
+    deadlines: open
+      .flatMap((o) => (o.deadline ? [{ o, days: daysBetween(today, o.deadline) }] : []))
+      .filter((x) => x.days >= 0 && x.days <= WINDOW_DAYS)
+      .sort((x, y) => x.days - y.days || Number(y.o.priority) - Number(x.o.priority)),
+    watching,
   };
 }
 
-const hasCareerNews = (c?: CareerDigest) => !!c && (c.finds.length > 0 || c.deadlines.length > 0 || c.steps.length > 0);
+// ---------- Email ----------
+
+const C = {
+  page: "#efe9df",
+  card: "#fffdf9",
+  text: "#171512",
+  muted: "#6e665c",
+  line: "#e3dbcf",
+  walnut: "#7a4f2c",
+  walnutSoft: "#f1e6d8",
+  ink: "#171512",
+  danger: "#a3362a",
+  dangerSoft: "#f7e3de",
+  warn: "#9a5b12",
+  warnSoft: "#f8ebd6",
+  ok: "#4d6b38",
+};
+const FONT = `Inter,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif`;
+const SERIF = `Fraunces,Georgia,'Times New Roman',serif`;
 
 function esc(s: string) {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 }
 
-export function renderEmail(pending: Assignment[], progress: Record<string, Progress>, days: number, plan?: Plan, careers?: CareerDigest) {
+const whenLabel = (d: number) => (d === 0 ? "Today" : d === 1 ? "Tomorrow" : `${d} days`);
+const tone = (d: number) => (d <= 1 ? [C.danger, C.dangerSoft] : d <= 3 ? [C.warn, C.warnSoft] : [C.walnut, C.walnutSoft]);
+
+function badge(d: number) {
+  const [fg, bg] = tone(d);
+  return `<td width="78" valign="top" style="padding:14px 0 14px 16px">
+    <div style="background:${bg};color:${fg};border-radius:10px;text-align:center;padding:8px 4px;font:700 13px/1.2 ${FONT}">
+      ${d >= 2 ? `<div style="font:700 22px/1 ${SERIF}">${d}</div><div style="font-size:11px;letter-spacing:.04em;text-transform:uppercase;margin-top:2px">days</div>` : esc(whenLabel(d))}
+    </div></td>`;
+}
+
+function section(title: string, note: string, body: string) {
+  return `<tr><td style="padding:22px 24px 8px">
+      <div style="font:700 11px/1 ${FONT};letter-spacing:.12em;text-transform:uppercase;color:${C.walnut}">${esc(title)}</div>
+      ${note ? `<div style="font:13px/1.4 ${FONT};color:${C.muted};margin-top:6px">${note}</div>` : ""}
+    </td></tr>
+    <tr><td style="padding:6px 24px 4px">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid ${C.line};border-radius:12px;border-collapse:separate;background:${C.card}">${body}</table>
+    </td></tr>`;
+}
+
+// A table row whose cells get a divider underneath, except on the last row.
+const row = (cells: string, last: boolean) => `<tr>${last ? cells : cells.replace(/<td([^>]*?)style="/g, `<td$1style="border-bottom:1px solid ${C.line};`)}</tr>`;
+
+function link(href: string, label: string, strong = false) {
+  return `<a href="${esc(href)}" style="color:${strong ? C.text : C.walnut};text-decoration:none;font-weight:${strong ? 700 : 600}">${label}</a>`;
+}
+
+function button(href: string, label: string) {
+  return `<a href="${esc(href)}" style="display:inline-block;background:${C.ink};color:#fffdf9;text-decoration:none;font:600 13px/1 ${FONT};padding:9px 14px;border-radius:8px">${esc(label)}</a>`;
+}
+
+export function renderEmail(due: DueItem[], progress: Record<string, Progress>, plan?: Plan, careers?: CareerDigest, today = torontoToday()) {
   const app = (process.env.APP_URL || "").replace(/\/$/, "");
-  const today = plan?.days[0];
-  const todayHtml = today?.items.length
-    ? `<div style="background:#eef3ff;border-radius:10px;padding:12px 14px;margin:0 0 16px">
-        <div style="font-weight:700;margin-bottom:6px">Today's plan · ${fmtHours(today.load)}</div>
-        ${today.items
-          .map((i) => `<div style="font-size:14px;margin:3px 0"><b>${fmtHours(i.hours)}</b> ${esc(i.title)} <span style="color:#555">· ${esc(i.courseCode)} ${esc(i.name)}</span></div>`)
-          .join("")}
-        <div style="color:#555;font-size:13px;margin-top:8px">${PRESSURE_LABEL[plan!.pressure]}: ${fmtHours(plan!.next7Hours)} of work this week, ${fmtHours(plan!.next7Capacity)} available.${
-          plan!.risks.length ? ` <b style="color:#b42318">${plan!.risks.length} at risk:</b> ${plan!.risks.map((r) => esc(r.name)).join(", ")}.` : ""
-        }</div>
-      </div>`
-    : "";
-  const rows = pending
-    .map((a) => {
+  const dateLine = formatDay(today, true);
+  const apps = careers?.deadlines ?? [];
+  const finds = (careers?.finds ?? []).filter((o) => !apps.some((x) => x.o.id === o.id)).slice(0, 3);
+  const watching = careers?.watching ?? [];
+
+  // Headline
+  const soonest = due[0];
+  const headline = soonest
+    ? `${due.length} assignment${due.length === 1 ? "" : "s"} due this week`
+    : `${apps.length} application${apps.length === 1 ? "" : "s"} closing this week`;
+  const sub = [
+    soonest && `Next: ${soonest.a.name}, ${whenLabel(soonest.days).toLowerCase()}`,
+    apps.length && soonest && `${apps.length} application${apps.length === 1 ? "" : "s"} closing`,
+    plan?.days[0]?.items.length && `${fmtHours(plan.days[0].load)} planned today`,
+  ].filter(Boolean).join(" · ");
+
+  const dueRows = due
+    .map(({ a, days }, i) => {
       const p = progress[a.id];
-      const state = p ? `${STATUS_LABEL[p.status]} · ${p.percent}%` : "Not started";
-      const link = app ? `${app}/a/${a.id}` : a.url;
-      return `<tr>
-        <td style="padding:10px 0;border-bottom:1px solid #eee">
-          <a href="${esc(link)}" style="color:#1d4ed8;font-weight:600;text-decoration:none">${esc(a.name)}</a><br>
-          <span style="color:#555;font-size:13px">${esc(a.courseCode)} · due ${esc(formatDue(a.dueAt))} (${relativeDue(a.dueAt)}) · ${state}</span>
-        </td></tr>`;
+      const pct = p?.percent ?? 0;
+      const state = p ? STATUS_LABEL[p.status] : "Not started";
+      const href = app ? `${app}/a/${a.id}` : a.url;
+      return row(
+        `${badge(days)}<td valign="top" style="padding:14px 16px">
+          <div style="font:15px/1.35 ${FONT}">${link(href, esc(a.name), true)}</div>
+          <div style="font:13px/1.5 ${FONT};color:${C.muted};margin-top:2px">${esc(a.courseCode)} · ${esc(formatDue(a.dueAt))} · ${esc(state)}${pct ? ` · ${pct}%` : ""}</div>
+          <div style="height:4px;background:${C.line};border-radius:4px;margin-top:8px;overflow:hidden"><div style="height:4px;width:${Math.max(0, Math.min(100, pct))}%;background:${pct >= 100 ? C.ok : C.walnut}"></div></div>
+        </td>`,
+        i === due.length - 1,
+      );
     })
     .join("");
-  const careersHtml = renderCareers(careers, app);
-  const html = `<div style="font-family:system-ui,Segoe UI,Arial,sans-serif;max-width:560px">
-    ${todayHtml}
-    ${pending.length ? `<h2 style="margin:0 0 4px">You have ${pending.length} assignment${pending.length === 1 ? "" : "s"} due soon</h2>
-    <p style="color:#555;margin:0 0 12px">Everything due in the next ${days} days that isn't submitted or marked done.</p>
-    <table style="width:100%;border-collapse:collapse">${rows}</table>` : ""}
-    ${careersHtml}
-    ${app ? `<p style="margin-top:16px"><a href="${esc(app)}">Open your tracker</a> · <a href="${esc(app)}/settings" style="color:#555">Choose which courses and assignments are in this email</a></p>` : ""}
-  </div>`;
+
+  const todayPlan = plan?.days[0];
+  const planRows = (todayPlan?.items ?? [])
+    .map((it, i, all) =>
+      row(
+        `<td width="70" valign="top" style="padding:10px 0 10px 16px;font:700 13px/1.4 ${FONT};color:${C.walnut}">${esc(fmtHours(it.hours))}</td>
+         <td style="padding:10px 16px;font:14px/1.4 ${FONT};color:${C.text}">${esc(it.title)} <span style="color:${C.muted}">· ${esc(it.courseCode)} ${esc(it.name)}</span></td>`,
+        i === all.length - 1,
+      ),
+    )
+    .join("");
+
+  const appRows = apps
+    .map(({ o, days }, i) => {
+      const inApp = app ? `${app}/careers/${o.id}` : "";
+      const tags = [o.priority && "★ Priority", isWatched(o, watching) && "Watching", o.status === "suggested" && "Not on your list yet"].filter(Boolean).join(" · ");
+      return row(
+        `${badge(days)}<td valign="top" style="padding:14px 16px">
+          <div style="font:15px/1.35 ${FONT}">${inApp ? link(inApp, esc(o.title), true) : `<b>${esc(o.title)}</b>`}</div>
+          <div style="font:13px/1.5 ${FONT};color:${C.muted};margin-top:2px">${esc(o.organization)}${o.location ? ` · ${esc(o.location)}` : ""} · apply by ${esc(formatDay(o.deadline))}</div>
+          ${tags ? `<div style="font:600 12px/1.4 ${FONT};color:${C.walnut};margin-top:4px">${esc(tags)}</div>` : ""}
+          ${o.url && !o.url.includes("google.com/search") ? `<div style="margin-top:10px">${button(o.url, "Apply")}</div>` : ""}
+        </td>`,
+        i === apps.length - 1,
+      );
+    })
+    .join("");
+
+  const findRows = finds
+    .map((o, i) =>
+      row(
+        `<td style="padding:12px 16px">
+          <div style="font:14px/1.35 ${FONT}">${link(app ? `${app}/careers/${o.id}` : o.url, esc(o.title), true)}${isWatched(o, watching) ? ` <span style="font:600 11px ${FONT};color:${C.walnut}">· Watching</span>` : ""}</div>
+          <div style="font:13px/1.5 ${FONT};color:${C.muted}">${esc(o.organization)}${o.location ? ` · ${esc(o.location)}` : ""}${o.deadline ? ` · apply by ${esc(formatDay(o.deadline))}` : ""}</div>
+        </td>`,
+        i === finds.length - 1,
+      ),
+    )
+    .join("");
+
+  const html = `<!doctype html><html><body style="margin:0;padding:0;background:${C.page}">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${C.page}"><tr><td align="center" style="padding:24px 12px">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:${C.card};border-radius:16px;overflow:hidden;border:1px solid ${C.line}">
+    <tr><td style="height:6px;background:linear-gradient(90deg,#6b4428,#a7744a 30%,#8a5a34 55%,#b5844f 80%,#7a4f2c);background-color:${C.walnut};font-size:0;line-height:0">&nbsp;</td></tr>
+    <tr><td style="background:${C.ink};padding:22px 24px">
+      <div style="font:700 11px/1 ${FONT};letter-spacing:.14em;text-transform:uppercase;color:#d9c3a5">Pace · ${esc(dateLine)}</div>
+      <div style="font:600 26px/1.2 ${SERIF};color:#fffdf9;margin-top:10px">${esc(headline)}</div>
+      ${sub ? `<div style="font:14px/1.5 ${FONT};color:#cfc6b8;margin-top:6px">${esc(sub)}</div>` : ""}
+    </td></tr>
+    ${due.length ? section("Due soon", "Not submitted yet, due in the next 7 days.", dueRows) : ""}
+    ${planRows ? section(`Today's plan · ${fmtHours(todayPlan!.load)}`, plan ? `${esc(PRESSURE_LABEL[plan.pressure])}: ${esc(fmtHours(plan.next7Hours))} of work this week, ${esc(fmtHours(plan.next7Capacity))} available.${plan.risks.length ? ` <b style="color:${C.danger}">${plan.risks.length} at risk.</b>` : ""}` : "", planRows) : ""}
+    ${apps.length ? section("Apply this week", "Applications closing in the next 7 days.", appRows) : ""}
+    ${findRows ? section("New finds", `The Scout found ${careers!.finds.length} role${careers!.finds.length === 1 ? "" : "s"} to review.${app ? ` ${link(`${app}/careers`, "Review them")}` : ""}`, findRows) : ""}
+    <tr><td style="padding:22px 24px 26px;font:12px/1.6 ${FONT};color:${C.muted}">
+      ${app ? `${link(app, "Open Pace")} · ${link(`${app}/settings`, "Choose courses in this email")} · ${link(`${app}/careers/profile`, "Watched companies")}<br>` : ""}
+      You get this when an assignment is due in 7 days, 3 days or 2 days or less, or an application closes on the same schedule.
+    </td></tr>
+  </table>
+</td></tr></table></body></html>`;
+
   const text = [
-    ...(today?.items.length ? ["Today's plan:", ...today.items.map((i) => `- ${fmtHours(i.hours)} ${i.title} (${i.courseCode} ${i.name})`), ""] : []),
-    ...pending.map((a) => `- ${a.name} (${a.courseCode}), due ${formatDue(a.dueAt)}`),
-    ...(careers?.finds.length ? ["", `The Scout found ${careers.finds.length} new opportunit${careers.finds.length === 1 ? "y" : "ies"} to review:`, ...careers.finds.slice(0, 5).map((o) => `- ${o.title}, ${o.organization} (${o.relevance}% fit)`)] : []),
-    ...(careers?.deadlines.length ? ["", "Application deadlines:", ...careers.deadlines.map((o) => `- ${o.organization}, ${o.title}: ${formatDay(o.deadline)}`)] : []),
+    headline + (sub ? ` (${sub})` : ""),
+    ...(due.length ? ["", "Due soon:", ...due.map(({ a, days }) => `- ${whenLabel(days)}: ${a.name} (${a.courseCode}), ${formatDue(a.dueAt)}`)] : []),
+    ...(todayPlan?.items.length ? ["", "Today's plan:", ...todayPlan.items.map((i) => `- ${fmtHours(i.hours)} ${i.title} (${i.courseCode} ${i.name})`)] : []),
+    ...(apps.length ? ["", "Apply this week:", ...apps.map(({ o, days }) => `- ${whenLabel(days)}: ${o.organization}, ${o.title}${o.url ? ` ${o.url}` : ""}`)] : []),
+    ...(finds.length ? ["", "New finds:", ...finds.map((o) => `- ${o.title}, ${o.organization}`)] : []),
+    ...(app ? ["", app] : []),
   ].join("\n");
-  const first = pending[0];
-  const subject = !first
-    ? !today?.items.length && careers?.finds.length
-      ? `${careers.finds.length} new internship${careers.finds.length === 1 ? "" : "s"} to review`
-      : `Today's plan: ${fmtHours(today?.load ?? 0)} of study`
-    : pending.length === 1
-      ? `Due ${relativeDue(first.dueAt)}: ${first.name}`
-      : `${pending.length} assignments due soon (next: ${first.name}, ${relativeDue(first.dueAt)})`;
+
+  const firstApp = apps[0];
+  const subject = soonest
+    ? `${soonest.days === 0 ? "Due today" : soonest.days === 1 ? "Due tomorrow" : `Due in ${soonest.days} days`}: ${soonest.a.name}${due.length > 1 ? ` (+${due.length - 1} more this week)` : ""}`
+    : firstApp
+      ? `${firstApp.days === 0 ? "Apply today" : `Apply ${firstApp.days === 1 ? "by tomorrow" : `within ${firstApp.days} days`}`}: ${firstApp.o.organization}, ${firstApp.o.title}`
+      : "Your week at a glance";
   return { subject, html, text };
 }
 
 export async function sendReminder() {
-  const { pending, progress, days, plan, careers } = await buildReminder();
-  if (pending.length === 0 && plan.days[0].items.length === 0 && !hasCareerNews(careers)) return { sent: false, count: 0 };
+  const { due, progress, plan, careers, send, today } = await buildReminder();
+  if (!send) return { sent: false, count: due.length, reason: "Nothing due in 7 days, 3 days or 2 days or less" };
 
-  const { subject, html, text } = renderEmail(pending, progress, days, plan, careers);
+  const { subject, html, text } = renderEmail(due, progress, plan, careers, today);
   const resend = new Resend(process.env.RESEND_API_KEY);
   const { error } = await resend.emails.send({
-    from: process.env.REMINDER_FROM || "Assignment Tracker <onboarding@resend.dev>",
+    from: process.env.REMINDER_FROM || "Pace <onboarding@resend.dev>",
     to: process.env.REMINDER_TO!,
     subject,
     html,
     text,
   });
   if (error) throw new Error(`Resend: ${error.message}`);
-  return { sent: true, count: pending.length, subject };
-}
-
-function renderCareers(c: CareerDigest | undefined, app: string): string {
-  if (!hasCareerNews(c)) return "";
-  const link = (o: Opportunity) => (app ? `${app}/careers/${o.id}` : o.url);
-  const finds = c!.finds.length
-    ? `<div style="background:#eaf4ff;border-radius:10px;padding:12px 14px;margin:0 0 12px">
-        <div style="font-weight:700;margin-bottom:4px">The Scout found ${c!.finds.length} new opportunit${c!.finds.length === 1 ? "y" : "ies"}. Want to review ${c!.finds.length === 1 ? "it" : "them"}?</div>
-        ${c!.finds
-          .slice(0, 5)
-          .map((o) => `<div style="font-size:14px;margin:6px 0"><a href="${esc(link(o))}" style="color:#1d4ed8;font-weight:600;text-decoration:none">${esc(o.title)}</a> · ${esc(o.organization)}${o.location ? `, ${esc(o.location)}` : ""}<br><span style="color:#555;font-size:13px">${o.relevance}% fit${o.deadline ? ` · apply by ${esc(formatDay(o.deadline))}` : ""}${o.whyRelevant ? ` · ${esc(o.whyRelevant)}` : ""}</span></div>`)
-          .join("")}
-        ${app ? `<a href="${esc(app)}/careers" style="display:inline-block;margin-top:6px;font-weight:600">Review and add →</a>` : ""}
-      </div>`
-    : "";
-  const deadlines = c!.deadlines.length
-    ? `<div style="font-weight:700;margin:12px 0 4px">Application deadlines</div>
-      ${c!.deadlines.map((o) => `<div style="font-size:14px;margin:3px 0">${o.priority ? "★ " : ""}<a href="${esc(link(o))}" style="color:#1d4ed8;text-decoration:none">${esc(o.organization)}, ${esc(o.title)}</a> <span style="color:#555">· ${esc(formatDay(o.deadline))} (${esc(deadlineInfo(o.deadline).label.toLowerCase())})</span></div>`).join("")}`
-    : "";
-  const steps = c!.steps.length
-    ? `<div style="font-weight:700;margin:12px 0 4px">Application steps for today</div>
-      ${c!.steps.map((s) => `<div style="font-size:14px;margin:3px 0">${esc(s.title)} <span style="color:#555">· ${esc(s.o.organization)}${s.due < torontoToday() ? ' · <b style="color:#b42318">overdue</b>' : ""}</span></div>`).join("")}`
-    : "";
-  return `<div style="margin-top:20px;padding-top:12px;border-top:1px solid #eee">${finds}${deadlines}${steps}</div>`;
+  return { sent: true, count: due.length, subject };
 }

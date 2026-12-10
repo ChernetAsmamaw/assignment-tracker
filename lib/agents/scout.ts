@@ -1,5 +1,5 @@
 import { gemini, hasGemini } from "../gemini";
-import { getProfile, listOpportunities, saveOpportunity, saveProfile, deleteOpportunity } from "../careers-store";
+import { addSeedRoles, getProfile, listOpportunities, saveOpportunity, saveProfile, deleteOpportunity } from "../careers-store";
 import {
   daysBetween, dedupeKey, emptyOpportunity, isDay, newId, OPP_KINDS, profileSummary, torontoToday,
   type CareerProfile, type OppKind, type Opportunity,
@@ -83,10 +83,22 @@ export function searchTasks(p: CareerProfile, exclude: string[], today = toronto
       label: "companies",
       prompt:
         who +
-        "Check these companies' career sites for open internship, working student, co-op, practicum or graduate roles that fit this student, " +
+        "The student is watching these companies. Check each one's Canadian careers and student/campus pages for open summer internship, co-op, " +
+        "practicum or new-grad roles in data, analytics, statistics, AI, digital health, consulting or risk that fit this student, " +
         "in Canada, or abroad only where the posting sponsors a visa or work permit:\n" +
         p.companies.map((c) => `- ${c.name}${c.url ? ` (${c.url})` : ""}`).join("\n") +
-        `\nUp to 2 items per company.` + skip + "\n\n" + FORMAT,
+        `\nUp to 2 items per company, with the real deadline when the posting gives one.` + skip + "\n\n" + FORMAT,
+    });
+  }
+  {
+    tasks.push({
+      label: "startups",
+      prompt:
+        who +
+        "Search for open internships and co-ops at interesting Canadian startups and scale-ups that fit this student: data, analytics, AI and machine learning, " +
+        "health tech and digital health, fintech. Look at startup job boards and ecosystem lists such as MaRS, Communitech, Vector Institute partners, " +
+        "BetaKit and Y Combinator's Canadian companies, and at the startups' own career pages. Canada only. Up to 5 items." +
+        skip + "\n\n" + FORMAT,
     });
   }
   if (p.conferences) {
@@ -158,6 +170,7 @@ export interface ScoutResult {
 }
 
 export async function runScout(): Promise<ScoutResult> {
+  await addSeedRoles().catch((e) => console.error("seed roles", e)); // new watched companies reach the profile before it's read
   const profile = await getProfile();
   if (!hasGemini()) {
     return { added: [], searched: [], failed: [], note: "Add GEMINI_API_KEY to let the Scout search the web." };

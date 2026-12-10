@@ -224,3 +224,12 @@ export function profileSummary(p: CareerProfile): string {
     .filter(Boolean)
     .join("\n");
 }
+
+// True when the role is at one of the companies you watch (Profile & Scout settings).
+export function isWatched(o: Pick<Opportunity, "organization">, companies: string[]): boolean {
+  const org = ` ${o.organization.toLowerCase().replace(/[^a-z0-9]+/g, " ")} `;
+  return companies.some((c) => {
+    const name = c.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    return name.length > 1 && org.includes(` ${name} `);
+  });
+}

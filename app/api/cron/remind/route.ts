@@ -12,9 +12,10 @@ export async function GET(req: Request) {
   }
   try {
     if (new URL(req.url).searchParams.get("preview")) {
-      const { pending, progress, days, plan, careers } = await buildReminder();
-      if (!pending.length && !plan.days[0].items.length && !careers.finds.length && !careers.deadlines.length && !careers.steps.length) return NextResponse.json({ pending: 0 });
-      return new NextResponse(renderEmail(pending, progress, days, plan, careers).html, {
+      // Shows today's brief even on a day it wouldn't be sent; the JSON says whether it would be.
+      const { due, progress, plan, careers, send, today } = await buildReminder();
+      if (!due.length && !careers.deadlines.length) return NextResponse.json({ send, due: 0, applications: 0 });
+      return new NextResponse(renderEmail(due, progress, plan, careers, today).html, {
         headers: { "content-type": "text/html; charset=utf-8" },
       });
     }

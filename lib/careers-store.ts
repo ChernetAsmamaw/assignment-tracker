@@ -1,7 +1,7 @@
 import { getOne, listAll, putOne } from "./store";
 import { dedupeKey, DEFAULT_PROFILE, emptyOpportunity, type CareerProfile, type Opportunity } from "./careers";
 import { heuristicRelevance } from "./agents/apply";
-import { RETIRED_FINDS, SEED_ROLES } from "./careers-seed";
+import { RETIRED_FINDS, SEED_ROLES, WATCH_COMPANIES } from "./careers-seed";
 
 const OPPS = "opportunities";
 
@@ -29,6 +29,14 @@ export const saveProfile = (p: CareerProfile) => putOne("career", "profile", p);
 // A role you delete later stays deleted, because the ids that were added are remembered.
 export async function addSeedRoles(): Promise<void> {
   const done = (await getOne<string[]>("career", "seeded")) ?? [];
+  const watch = WATCH_COMPANIES.filter((c) => !done.includes(`watch:${c.name}`));
+  if (watch.length) {
+    const p = await getProfile();
+    const have = new Set(p.companies.map((c) => c.name.toLowerCase()));
+    await saveProfile({ ...p, companies: [...p.companies, ...watch.filter((c) => !have.has(c.name.toLowerCase()))] });
+    done.push(...watch.map((c) => `watch:${c.name}`));
+    await putOne("career", "seeded", done);
+  }
   const retire = RETIRED_FINDS.filter((id) => !done.includes(`retired:${id}`));
   for (const id of retire) {
     const o = await getOpportunity(id);

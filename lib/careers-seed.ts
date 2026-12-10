@@ -172,3 +172,13 @@ export const RETIRED_FINDS = [
   "lilly-ms-stats-2027", "stjude-biostat-2027", "novartis-analytics-2027", "amgen-biostat-2027", "genentech-biostat-2027",
   "astellas-biostat-2027", "astrazeneca-biostat-2027", "daiichi-biostat-2027", "jefferson-biostat-2027", "biogen-biostat-2027", "takeda-biostat-2027",
 ];
+
+// Companies you asked the Scout to watch every day. Each is added to your profile's company
+// list once; remove one in Profile & Scout settings and it stays removed.
+export const WATCH_COMPANIES: { name: string; url: string }[] = [
+  { name: "Deloitte", url: "https://www.deloitte.com/ca/en/careers/students.html" },
+  { name: "KPMG", url: "https://kpmg.com/ca/en/home/careers/students.html" },
+  { name: "TD", url: "https://jobs.td.com/en-CA/" },
+  { name: "CIBC", url: "https://jobs.cibc.com/" },
+  { name: "Digital Health Canada", url: "https://digitalhealthcanada.com/" },
+];

@@ -42,7 +42,7 @@ export default async function CareersPage() {
         <div className="stat"><span className="muted small">Scout</span><span className="stat-big">{items.filter((o) => o.status === "suggested").length} new</span><span className="small">{profile.lastScoutNote || (hasGemini() ? "Runs every morning" : "Needs GEMINI_API_KEY")}</span></div>
       </section>
 
-      <CareerBoard items={items} today={today} gemini={hasGemini()} />
+      <CareerBoard items={items} today={today} gemini={hasGemini()} watching={profile.companies.map((c) => c.name)} />
     </>
   );
 }
